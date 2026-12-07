@@ -1,0 +1,343 @@
+// 제타 스타일 캐릭터 채팅 서버 (Cloudflare Workers + D1 + Workers AI)
+
+const MODEL = '@cf/mistralai/mistral-small-3.1-24b-instruct'
+const enc = new TextEncoder()
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
+const fail = (msg, status = 400) => json({ error: msg }, status)
+
+// ---------- 암호/토큰 ----------
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+
+async function hashPw(pw, salt) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(salt), iterations: 100000 }, key, 256)
+  return b64(bits)
+}
+async function hmacKey(secret) {
+  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
+}
+async function signToken(uid, secret) {
+  const body = b64(enc.encode(JSON.stringify({ uid, exp: Date.now() + 30 * 864e5 })))
+  const sig = await crypto.subtle.sign('HMAC', await hmacKey(secret), enc.encode(body))
+  return `${body}.${b64(sig)}`
+}
+async function readToken(token, secret) {
+  try {
+    const [body, sig] = token.split('.')
+    const ok = await crypto.subtle.verify('HMAC', await hmacKey(secret), unb64(sig), enc.encode(body))
+    if (!ok) return null
+    const p = JSON.parse(new TextDecoder().decode(unb64(body)))
+    return p.exp > Date.now() ? p.uid : null
+  } catch {
+    return null
+  }
+}
+
+// ---------- 유틸 ----------
+const clip = (s, n) => String(s ?? '').trim().slice(0, n)
+const charOut = (r, liked) => ({
+  id: r.id, ownerId: r.owner_id, owner: r.owner_name, name: r.name, tagline: r.tagline,
+  description: r.description, greeting: r.greeting, example: r.example,
+  tags: r.tags ? r.tags.split(',').filter(Boolean) : [], color: r.color,
+  isPublic: !!r.is_public, likes: r.likes, chats: r.chats, liked: !!liked,
+})
+const sub = (t, user, char) => t.replace(/\{\{user\}\}/gi, user).replace(/\{\{char\}\}/gi, char)
+
+function buildMessages(ch, user, history) {
+  const uname = user.persona_name || user.username
+  const sys = [
+    `당신은 롤플레이 캐릭터 "${ch.name}"입니다. 아래 설정에 충실하게 캐릭터로서 대화하세요.`,
+    `[캐릭터 설정]\n${sub(ch.description, uname, ch.name)}`,
+    user.persona_desc ? `[대화 상대 "${uname}" 정보]\n${user.persona_desc}` : `[대화 상대]\n이름은 "${uname}"입니다.`,
+    ch.example ? `[대화 예시]\n${sub(ch.example, uname, ch.name)}` : '',
+    '[규칙]',
+    '- 항상 자연스러운 한국어로, 캐릭터의 말투를 유지한다.',
+    '- 행동·표정·상황 묘사는 *별표* 사이에 쓰고, 대사는 그대로 쓴다.',
+    `- 상대(${uname})의 말이나 행동을 대신 쓰지 않는다.`,
+    '- AI라고 밝히거나 캐릭터에서 벗어나지 않는다. 답변은 2~6문장 정도로 이어가기 좋게 쓴다.',
+  ].filter(Boolean).join('\n\n')
+  const msgs = [{ role: 'system', content: sys }]
+  for (const m of history) msgs.push({ role: m.role, content: m.content })
+  // gemma는 system 뒤 첫 메시지가 user여야 안정적: 인사말(assistant)로 시작하면 안내 user 메시지를 끼운다
+  if (msgs[1] && msgs[1].role === 'assistant') msgs.splice(1, 0, { role: 'user', content: `(${uname}이(가) 대화를 시작합니다)` })
+  return msgs
+}
+
+// ---------- 라우터 ----------
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request)
+    try {
+      return await route(request, env, url)
+    } catch (e) {
+      console.error(e)
+      return fail('서버 오류가 발생했습니다.', 500)
+    }
+  },
+}
+
+async function route(request, env, url) {
+  const { pathname: p } = url
+  const m = request.method
+  const secret = env.SECRET || 'dev-secret-change-me'
+  const body = m === 'GET' || m === 'DELETE' ? {} : await request.json().catch(() => ({}))
+  const now = Date.now()
+
+  // 인증 없이 가능
+  if (p === '/api/signup' && m === 'POST') {
+    const username = clip(body.username, 20)
+    const pw = String(body.password || '')
+    if (!/^[A-Za-z0-9가-힣_]{2,20}$/.test(username)) return fail('아이디는 2~20자의 한글·영문·숫자·_ 만 쓸 수 있어요.')
+    if (pw.length < 6) return fail('비밀번호는 6자 이상이어야 해요.')
+    const salt = b64(crypto.getRandomValues(new Uint8Array(16)))
+    try {
+      const r = await env.DB.prepare('INSERT INTO users (username, pass_hash, salt, created_at) VALUES (?,?,?,?)')
+        .bind(username, await hashPw(pw, salt), salt, now).run()
+      const id = r.meta.last_row_id
+      return json({ token: await signToken(id, secret), user: { id, username, personaName: '', personaDesc: '' } })
+    } catch {
+      return fail('이미 사용 중인 아이디예요.', 409)
+    }
+  }
+  if (p === '/api/login' && m === 'POST') {
+    const u = await env.DB.prepare('SELECT * FROM users WHERE username=?').bind(clip(body.username, 20)).first()
+    if (!u || (await hashPw(String(body.password || ''), u.salt)) !== u.pass_hash) return fail('아이디 또는 비밀번호가 올바르지 않아요.', 401)
+    return json({ token: await signToken(u.id, secret), user: userOut(u) })
+  }
+
+  // 로그인 사용자 확인 (목록 조회는 비로그인도 허용)
+  const auth = request.headers.get('authorization') || ''
+  const uid = auth.startsWith('Bearer ') ? await readToken(auth.slice(7), secret) : null
+  const user = uid ? await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(uid).first() : null
+
+  if (p === '/api/characters' && m === 'GET') return listCharacters(env, url, user)
+  let mt = p.match(/^\/api\/characters\/(\d+)$/)
+  if (mt && m === 'GET') {
+    const c = await getChar(env, +mt[1], user)
+    return c ? json(charOut(c, c.liked)) : fail('캐릭터를 찾을 수 없어요.', 404)
+  }
+
+  if (!user) return fail('로그인이 필요해요.', 401)
+
+  if (p === '/api/me' && m === 'GET') return json({ user: userOut(user) })
+  if (p === '/api/me' && m === 'PUT') {
+    await env.DB.prepare('UPDATE users SET persona_name=?, persona_desc=? WHERE id=?')
+      .bind(clip(body.personaName, 20), clip(body.personaDesc, 1000), user.id).run()
+    return json({ ok: true })
+  }
+
+  if (p === '/api/characters' && m === 'POST') {
+    const f = charFields(body)
+    if (!f) return fail('이름과 캐릭터 설정은 꼭 필요해요.')
+    const r = await env.DB.prepare(
+      'INSERT INTO characters (owner_id,name,tagline,description,greeting,example,tags,color,is_public,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    ).bind(user.id, f.name, f.tagline, f.description, f.greeting, f.example, f.tags, f.color, f.isPublic, now).run()
+    return json({ id: r.meta.last_row_id })
+  }
+  if (mt && m === 'PUT') {
+    const f = charFields(body)
+    if (!f) return fail('이름과 캐릭터 설정은 꼭 필요해요.')
+    const r = await env.DB.prepare(
+      'UPDATE characters SET name=?,tagline=?,description=?,greeting=?,example=?,tags=?,color=?,is_public=? WHERE id=? AND owner_id=?',
+    ).bind(f.name, f.tagline, f.description, f.greeting, f.example, f.tags, f.color, f.isPublic, +mt[1], user.id).run()
+    return r.meta.changes ? json({ ok: true }) : fail('수정 권한이 없어요.', 403)
+  }
+  if (mt && m === 'DELETE') {
+    const r = await env.DB.prepare('DELETE FROM characters WHERE id=? AND owner_id=?').bind(+mt[1], user.id).run()
+    return r.meta.changes ? json({ ok: true }) : fail('삭제 권한이 없어요.', 403)
+  }
+  mt = p.match(/^\/api\/characters\/(\d+)\/like$/)
+  if (mt && m === 'POST') {
+    const id = +mt[1]
+    const had = await env.DB.prepare('SELECT 1 x FROM likes WHERE user_id=? AND char_id=?').bind(user.id, id).first()
+    if (had) {
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM likes WHERE user_id=? AND char_id=?').bind(user.id, id),
+        env.DB.prepare('UPDATE characters SET likes=MAX(likes-1,0) WHERE id=?').bind(id),
+      ])
+    } else {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO likes (user_id,char_id) VALUES (?,?)').bind(user.id, id),
+        env.DB.prepare('UPDATE characters SET likes=likes+1 WHERE id=?').bind(id),
+      ])
+    }
+    const c = await env.DB.prepare('SELECT likes FROM characters WHERE id=?').bind(id).first()
+    return json({ liked: !had, likes: c?.likes ?? 0 })
+  }
+
+  // 채팅
+  if (p === '/api/chats' && m === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT c.id, c.updated_at, ch.id char_id, ch.name, ch.color,
+        (SELECT content FROM messages WHERE chat_id=c.id ORDER BY id DESC LIMIT 1) last
+       FROM chats c JOIN characters ch ON ch.id=c.char_id WHERE c.user_id=? ORDER BY c.updated_at DESC LIMIT 100`,
+    ).bind(user.id).all()
+    return json(results.map((r) => ({ id: r.id, charId: r.char_id, name: r.name, color: r.color, last: r.last, updatedAt: r.updated_at })))
+  }
+  if (p === '/api/chats' && m === 'POST') {
+    const c = await getChar(env, +body.characterId, user)
+    if (!c) return fail('캐릭터를 찾을 수 없어요.', 404)
+    const r = await env.DB.prepare('INSERT INTO chats (user_id,char_id,updated_at) VALUES (?,?,?)').bind(user.id, c.id, now).run()
+    const chatId = r.meta.last_row_id
+    const stmts = [env.DB.prepare('UPDATE characters SET chats=chats+1 WHERE id=?').bind(c.id)]
+    if (c.greeting) {
+      stmts.push(env.DB.prepare('INSERT INTO messages (chat_id,role,content,created_at) VALUES (?,?,?,?)')
+        .bind(chatId, 'assistant', sub(c.greeting, user.persona_name || user.username, c.name), now))
+    }
+    await env.DB.batch(stmts)
+    return json({ id: chatId })
+  }
+  mt = p.match(/^\/api\/chats\/(\d+)$/)
+  if (mt && m === 'GET') {
+    const chat = await ownChat(env, +mt[1], user.id)
+    if (!chat) return fail('대화를 찾을 수 없어요.', 404)
+    const c = await getChar(env, chat.char_id, user)
+    const { results } = await env.DB.prepare('SELECT id, role, content FROM messages WHERE chat_id=? ORDER BY id').bind(chat.id).all()
+    return json({ id: chat.id, character: c ? charOut(c, c.liked) : null, messages: results })
+  }
+  if (mt && m === 'DELETE') {
+    const chat = await ownChat(env, +mt[1], user.id)
+    if (!chat) return fail('대화를 찾을 수 없어요.', 404)
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM messages WHERE chat_id=?').bind(chat.id),
+      env.DB.prepare('DELETE FROM chats WHERE id=?').bind(chat.id),
+    ])
+    return json({ ok: true })
+  }
+  mt = p.match(/^\/api\/chats\/(\d+)\/(send|regenerate)$/)
+  if (mt && m === 'POST') {
+    const chat = await ownChat(env, +mt[1], user.id)
+    if (!chat) return fail('대화를 찾을 수 없어요.', 404)
+    const ch = await getChar(env, chat.char_id, user)
+    if (!ch) return fail('캐릭터가 삭제되었어요.', 404)
+    if (mt[2] === 'send') {
+      const text = clip(body.content, 2000)
+      if (!text) return fail('메시지를 입력해 주세요.')
+      await env.DB.prepare('INSERT INTO messages (chat_id,role,content,created_at) VALUES (?,?,?,?)').bind(chat.id, 'user', text, now).run()
+    } else {
+      // 마지막 AI 답변 삭제 후 다시 생성
+      const last = await env.DB.prepare('SELECT id, role FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 1').bind(chat.id).first()
+      if (last?.role === 'assistant') await env.DB.prepare('DELETE FROM messages WHERE id=?').bind(last.id).run()
+    }
+    return streamReply(env, chat, ch, user)
+  }
+  mt = p.match(/^\/api\/messages\/(\d+)$/)
+  if (mt && m === 'PUT') {
+    const text = clip(body.content, 4000)
+    if (!text) return fail('내용이 비어 있어요.')
+    const r = await env.DB.prepare(
+      'UPDATE messages SET content=? WHERE id=? AND chat_id IN (SELECT id FROM chats WHERE user_id=?)',
+    ).bind(text, +mt[1], user.id).run()
+    return r.meta.changes ? json({ ok: true }) : fail('수정할 수 없어요.', 403)
+  }
+
+  return fail('없는 주소예요.', 404)
+}
+
+const userOut = (u) => ({ id: u.id, username: u.username, personaName: u.persona_name, personaDesc: u.persona_desc })
+
+function charFields(b) {
+  const name = clip(b.name, 30)
+  const description = clip(b.description, 4000)
+  if (!name || !description) return null
+  const tags = (Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(','))
+    .map((t) => clip(t, 12).replace(/[,#]/g, '')).filter(Boolean).slice(0, 6).join(',')
+  return {
+    name, description, tags,
+    tagline: clip(b.tagline, 80), greeting: clip(b.greeting, 2000), example: clip(b.example, 3000),
+    color: /^#[0-9a-fA-F]{6}$/.test(b.color) ? b.color : '#6b8afd', isPublic: b.isPublic === false ? 0 : 1,
+  }
+}
+
+async function getChar(env, id, user) {
+  const r = await env.DB.prepare(
+    `SELECT c.*, u.username owner_name,
+      EXISTS(SELECT 1 FROM likes l WHERE l.char_id=c.id AND l.user_id=?) liked
+     FROM characters c JOIN users u ON u.id=c.owner_id WHERE c.id=?`,
+  ).bind(user?.id ?? 0, id).first()
+  if (!r) return null
+  if (!r.is_public && r.owner_id !== user?.id) return null
+  return r
+}
+
+async function listCharacters(env, url, user) {
+  const q = clip(url.searchParams.get('q'), 40)
+  const tag = clip(url.searchParams.get('tag'), 12)
+  const sort = url.searchParams.get('sort')
+  const mine = url.searchParams.get('mine') === '1'
+  const where = []
+  const args = [user?.id ?? 0]
+  if (mine) {
+    if (!user) return json([])
+    where.push('c.owner_id=?'); args.push(user.id)
+  } else {
+    where.push(user ? '(c.is_public=1 OR c.owner_id=?)' : 'c.is_public=1')
+    if (user) args.push(user.id)
+  }
+  if (q) { where.push('(c.name LIKE ? OR c.tagline LIKE ? OR c.tags LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`) }
+  if (tag) { where.push("(',' || c.tags || ',') LIKE ?"); args.push(`%,${tag},%`) }
+  const order = sort === 'new' ? 'c.id DESC' : sort === 'likes' ? 'c.likes DESC, c.id DESC' : '(c.chats*2 + c.likes*3) DESC, c.id DESC'
+  const { results } = await env.DB.prepare(
+    `SELECT c.*, u.username owner_name,
+      EXISTS(SELECT 1 FROM likes l WHERE l.char_id=c.id AND l.user_id=?) liked
+     FROM characters c JOIN users u ON u.id=c.owner_id
+     WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 60`,
+  ).bind(...args).all()
+  return json(results.map((r) => charOut(r, r.liked)))
+}
+
+const ownChat = (env, id, uid) => env.DB.prepare('SELECT * FROM chats WHERE id=? AND user_id=?').bind(id, uid).first()
+
+// AI 답변을 스트리밍으로 보내고, 끝나면 DB에 저장
+async function streamReply(env, chat, ch, user) {
+  const { results } = await env.DB.prepare(
+    'SELECT role, content FROM (SELECT id, role, content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 30) ORDER BY id',
+  ).bind(chat.id).all()
+  const messages = buildMessages(ch, user, results)
+
+  let ai
+  try {
+    ai = await env.AI.run(env.MODEL || MODEL, { messages, stream: true, max_tokens: 700, temperature: 0.9 })
+  } catch (e) {
+    console.error(e)
+    return fail('AI 응답을 만들지 못했어요. 잠시 후 다시 시도해 주세요.', 502)
+  }
+
+  let full = ''
+  let buf = ''
+  const dec = new TextDecoder()
+  const out = new TransformStream({
+    transform(chunk, ctl) {
+      buf += dec.decode(chunk, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop()
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue
+        const d = line.slice(5).trim()
+        if (!d || d === '[DONE]') continue
+        try {
+          const j = JSON.parse(d)
+          const t = String(j.response ?? j.choices?.[0]?.delta?.content ?? '')
+          if (t) { full += t; ctl.enqueue(enc.encode(`data: ${JSON.stringify({ t })}\n\n`)) }
+        } catch { /* 불완전한 조각은 무시 */ }
+      }
+    },
+    async flush(ctl) {
+      const text = full.trim()
+      if (text) {
+        const r = await env.DB.prepare('INSERT INTO messages (chat_id,role,content,created_at) VALUES (?,?,?,?)')
+          .bind(chat.id, 'assistant', text, Date.now()).run()
+        await env.DB.prepare('UPDATE chats SET updated_at=? WHERE id=?').bind(Date.now(), chat.id).run()
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ done: true, id: r.meta.last_row_id })}\n\n`))
+      } else {
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: '빈 응답이 왔어요. 다시 시도해 주세요.' })}\n\n`))
+      }
+    },
+  })
+  return new Response(ai.pipeThrough(out), {
+    headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
+  })
+}
