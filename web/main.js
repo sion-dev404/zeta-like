@@ -212,10 +212,23 @@ async function chatRoom(id, rid) {
   let busy = false
   shell(`<div class="chat">
     <div class="head"><a class="btn sm" href="#/chats">뒤로</a>${avatar(ch, 'sm')}
-      <a class="nm" href="#/c/${ch.id}">${esc(ch.name)}</a></div>
+      <a class="nm" href="#/c/${ch.id}">${esc(ch.name)}</a><button class="btn sm" id="memb" type="button">기억</button></div>
+    <div id="memp" class="mem" hidden><div class="sub">대화가 길어지면 AI가 앞부분을 요약해 기억해요. 틀린 내용은 고칠 수 있어요.</div>
+      <textarea id="memt" rows="6" placeholder="아직 요약된 내용이 없어요. 대화가 40개를 넘으면 자동으로 만들어져요."></textarea>
+      <div class="bar" style="margin:8px 0 0"><button class="btn primary sm" id="mems" type="button">저장</button></div></div>
     <div class="msgs" id="msgs"></div>
     <form class="composer" id="cf"><textarea id="inp" rows="1" placeholder="메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
       <button class="btn primary" id="sendbtn">보내기</button></form></div>`)
+  document.getElementById('memt').value = data.summary || ''
+  document.getElementById('memb').onclick = async () => {
+    const p = document.getElementById('memp')
+    p.hidden = !p.hidden
+    if (!p.hidden) document.getElementById('memt').value = (await api('/chats/' + id)).summary || ''
+  }
+  document.getElementById('mems').onclick = async () => {
+    await api('/chats/' + id + '/summary', { method: 'PUT', body: { summary: document.getElementById('memt').value } })
+    toast('기억을 저장했어요.')
+  }
   const box = document.getElementById('msgs')
   const inp = document.getElementById('inp')
 

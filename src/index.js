@@ -45,13 +45,14 @@ const charOut = (r, liked) => ({
 })
 const sub = (t, user, char) => t.replace(/\{\{user\}\}/gi, user).replace(/\{\{char\}\}/gi, char)
 
-function buildMessages(ch, user, history) {
+function buildMessages(ch, user, history, summary) {
   const uname = user.persona_name || user.username
   const sys = [
     `당신은 롤플레이 캐릭터 "${ch.name}"입니다. 아래 설정에 충실하게 캐릭터로서 대화하세요.`,
     `[캐릭터 설정]\n${sub(ch.description, uname, ch.name)}`,
     user.persona_desc ? `[대화 상대 "${uname}" 정보]\n${user.persona_desc}` : `[대화 상대]\n이름은 "${uname}"입니다.`,
     ch.example ? `[대화 예시]\n${sub(ch.example, uname, ch.name)}` : '',
+    summary ? `[지금까지의 이야기 요약 - 이미 일어난 일이니 기억하고 이어갈 것]\n${summary}` : '',
     '[규칙]',
     '- 항상 자연스러운 한국어로, 캐릭터의 말투를 유지한다.',
     '- 행동·표정·상황 묘사는 *별표* 사이에 쓰고, 대사는 그대로 쓴다.',
@@ -67,11 +68,11 @@ function buildMessages(ch, user, history) {
 
 // ---------- 라우터 ----------
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request)
     try {
-      return await route(request, env, url)
+      return await route(request, env, url, ctx)
     } catch (e) {
       console.error(e)
       return fail('서버 오류가 발생했습니다.', 500)
@@ -79,7 +80,7 @@ export default {
   },
 }
 
-async function route(request, env, url) {
+async function route(request, env, url, ctx) {
   const { pathname: p } = url
   const m = request.method
   const secret = env.SECRET || 'dev-secret-change-me'
@@ -169,6 +170,11 @@ async function route(request, env, url) {
   }
 
   // 채팅
+  if (m === 'PUT' && p.startsWith('/api/chats/') && p.endsWith('/summary')) {
+    const cid = +p.split('/')[3]
+    const r = await env.DB.prepare('UPDATE chats SET summary=? WHERE id=? AND user_id=?').bind(clip(body.summary, 6000), cid, user.id).run()
+    return r.meta.changes ? json({ ok: true }) : fail('수정할 수 없어요.', 403)
+  }
   if (p === '/api/chats' && m === 'GET') {
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.updated_at, ch.id char_id, ch.name, ch.color,
@@ -196,7 +202,7 @@ async function route(request, env, url) {
     if (!chat) return fail('대화를 찾을 수 없어요.', 404)
     const c = await getChar(env, chat.char_id, user)
     const { results } = await env.DB.prepare('SELECT id, role, content FROM messages WHERE chat_id=? ORDER BY id').bind(chat.id).all()
-    return json({ id: chat.id, character: c ? charOut(c, c.liked) : null, messages: results })
+    return json({ id: chat.id, character: c ? charOut(c, c.liked) : null, messages: results, summary: chat.summary })
   }
   if (mt && m === 'DELETE') {
     const chat = await ownChat(env, +mt[1], user.id)
@@ -222,7 +228,7 @@ async function route(request, env, url) {
       const last = await env.DB.prepare('SELECT id, role FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 1').bind(chat.id).first()
       if (last?.role === 'assistant') await env.DB.prepare('DELETE FROM messages WHERE id=?').bind(last.id).run()
     }
-    return streamReply(env, chat, ch, user)
+    return streamReply(env, chat, ch, user, ctx)
   }
   mt = p.match(/^\/api\/messages\/(\d+)$/)
   if (mt && m === 'PUT') {
@@ -292,15 +298,15 @@ async function listCharacters(env, url, user) {
 const ownChat = (env, id, uid) => env.DB.prepare('SELECT * FROM chats WHERE id=? AND user_id=?').bind(id, uid).first()
 
 // AI 답변을 스트리밍으로 보내고, 끝나면 DB에 저장
-async function streamReply(env, chat, ch, user) {
+async function streamReply(env, chat, ch, user, ctx) {
   const { results } = await env.DB.prepare(
-    'SELECT role, content FROM (SELECT id, role, content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 30) ORDER BY id',
-  ).bind(chat.id).all()
-  const messages = buildMessages(ch, user, results)
+    'SELECT role, content FROM (SELECT id, role, content FROM messages WHERE chat_id=? AND id>? ORDER BY id DESC LIMIT 40) ORDER BY id',
+  ).bind(chat.id, chat.sum_upto).all()
+  const messages = buildMessages(ch, user, results, chat.summary)
 
   let ai
   try {
-    ai = await env.AI.run(env.MODEL || MODEL, { messages, stream: true, max_tokens: 700, temperature: 0.9 })
+    ai = await env.AI.run(env.MODEL || MODEL, { messages, stream: true, max_tokens: 700, temperature: 0.9, chat_template_kwargs: { enable_thinking: false } })
   } catch (e) {
     console.error(e)
     return fail('AI 응답을 만들지 못했어요. 잠시 후 다시 시도해 주세요.', 502)
@@ -332,6 +338,7 @@ async function streamReply(env, chat, ch, user) {
           .bind(chat.id, 'assistant', text, Date.now()).run()
         await env.DB.prepare('UPDATE chats SET updated_at=? WHERE id=?').bind(Date.now(), chat.id).run()
         ctl.enqueue(enc.encode(`data: ${JSON.stringify({ done: true, id: r.meta.last_row_id })}\n\n`))
+        ctx.waitUntil(maybeSummarize(env, chat.id, ch, user).catch((e) => console.error('요약 실패', e)))
       } else {
         ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: '빈 응답이 왔어요. 다시 시도해 주세요.' })}\n\n`))
       }
@@ -340,4 +347,27 @@ async function streamReply(env, chat, ch, user) {
   return new Response(ai.pipeThrough(out), {
     headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
   })
+}
+
+// 오래된 대화를 요약해 장기 기억으로 저장 (최근 16개는 원문 유지)
+const KEEP_RAW = 16
+const SUMMARIZE_AT = 40
+async function maybeSummarize(env, chatId, ch, user) {
+  const chat = await env.DB.prepare('SELECT summary, sum_upto FROM chats WHERE id=?').bind(chatId).first()
+  if (!chat) return
+  const { results } = await env.DB.prepare('SELECT id, role, content FROM messages WHERE chat_id=? AND id>? ORDER BY id').bind(chatId, chat.sum_upto).all()
+  if (results.length <= SUMMARIZE_AT) return
+  const old = results.slice(0, results.length - KEEP_RAW)
+  const uname = user.persona_name || user.username
+  const log = old.map((m) => `${m.role === 'user' ? uname : ch.name}: ${m.content}`).join('\n')
+  const prompt = [
+    { role: 'system', content: '너는 롤플레이 대화의 기억을 정리하는 기록자다. 이전 요약과 새 대화를 합쳐 하나의 요약으로 다시 쓴다.' },
+    { role: 'user', content:
+      `등장인물: ${ch.name}(캐릭터), ${uname}(사용자)\n\n[이전 요약]\n${chat.summary || '(없음)'}\n\n[새 대화]\n${log}\n\n` +
+      '위 내용을 한국어로 1500자 이내로 요약해. 일어난 사건, 두 사람의 관계 변화, 약속·비밀·감정, 사용자에 대해 알게 된 사실(이름·취향·직업 등), 현재 장소와 상황을 빠짐없이 담고, 요약문만 출력해.' },
+  ]
+  const r = await env.AI.run(env.MODEL || MODEL, { messages: prompt, max_tokens: 3000, temperature: 0.3, chat_template_kwargs: { enable_thinking: false } })
+  const text = String(r.response ?? r.choices?.[0]?.message?.content ?? '').trim()
+  if (text.length < 20) { console.error('요약 응답 형식 이상', JSON.stringify(r).slice(0, 600)); return }
+  await env.DB.prepare('UPDATE chats SET summary=?, sum_upto=? WHERE id=?').bind(text.slice(0, 6000), old[old.length - 1].id, chatId).run()
 }
