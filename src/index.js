@@ -1,6 +1,6 @@
 // 제타 스타일 캐릭터 채팅 서버 (Cloudflare Workers + D1 + Workers AI)
 
-const MODEL = '@cf/mistralai/mistral-small-3.1-24b-instruct'
+const MODEL = '@cf/google/gemma-4-26b-a4b-it'
 const enc = new TextEncoder()
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
