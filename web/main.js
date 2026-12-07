@@ -1,5 +1,6 @@
 // 모닥불: 제타 스타일 캐릭터 채팅 클라이언트
-const API = (window.API_BASE || '') + '/api'
+const SERVER = 'https://zeta-like.hangul-editor-cloud.workers.dev'
+const API = (location.hostname.endsWith('github.io') ? SERVER : '') + '/api'
 const $app = document.getElementById('app')
 const COLORS = ['#3b5bdb', '#1c7ed6', '#0ca678', '#e8590c', '#d6336c', '#7048e8', '#495057', '#f08c00']
 const TAGS = ['로맨스', '판타지', '학원', '일상', '액션', '이세계', '현대', '힐링', '미스터리', '친구']

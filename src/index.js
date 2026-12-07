@@ -1,6 +1,7 @@
 // 제타 스타일 캐릭터 채팅 서버 (Cloudflare Workers + D1 + Workers AI)
 
 const MODEL = '@cf/google/gemma-4-26b-a4b-it'
+const ALLOWED_ORIGINS = ['https://sion-dev404.github.io', 'http://localhost:5173']
 const enc = new TextEncoder()
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
@@ -71,12 +72,21 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request)
+    const origin = request.headers.get('origin') || ''
+    const cors = ALLOWED_ORIGINS.includes(origin)
+      ? { 'access-control-allow-origin': origin, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS', vary: 'origin' }
+      : {}
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+    let res
     try {
-      return await route(request, env, url, ctx)
+      res = await route(request, env, url, ctx)
     } catch (e) {
       console.error(e)
-      return fail('서버 오류가 발생했습니다.', 500)
+      res = fail('서버 오류가 발생했습니다.', 500)
     }
+    res = new Response(res.body, res)
+    for (const [k, v] of Object.entries(cors)) res.headers.set(k, v)
+    return res
   },
 }
 
