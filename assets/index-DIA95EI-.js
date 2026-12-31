@@ -1,0 +1,97 @@
+(function(){const e=document.createElement("link").relList;if(e&&e.supports&&e.supports("modulepreload"))return;for(const s of document.querySelectorAll('link[rel="modulepreload"]'))n(s);new MutationObserver(s=>{for(const c of s)if(c.type==="childList")for(const m of c.addedNodes)m.tagName==="LINK"&&m.rel==="modulepreload"&&n(m)}).observe(document,{childList:!0,subtree:!0});function o(s){const c={};return s.integrity&&(c.integrity=s.integrity),s.referrerPolicy&&(c.referrerPolicy=s.referrerPolicy),s.crossOrigin==="use-credentials"?c.credentials="include":s.crossOrigin==="anonymous"?c.credentials="omit":c.credentials="same-origin",c}function n(s){if(s.ep)return;s.ep=!0;const c=o(s);fetch(s.href,c)}})();const tt="https://zeta-like.hangul-editor-cloud.workers.dev",et=(location.hostname.endsWith("github.io")?tt:"")+"/api",nt=document.getElementById("app"),A=["#3b5bdb","#1c7ed6","#0ca678","#e8590c","#d6336c","#7048e8","#495057","#f08c00"],U=["로맨스","판타지","학원","일상","액션","이세계","현대","힐링","미스터리","친구"];let k=localStorage.getItem("token")||"",v=null;const l=t=>String(t??"").replace(/[&<>"']/g,e=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[e]),q=t=>l(t).replace(/\*([^*\n]+)\*/g,"<em>*$1*</em>");function I(t){const e=document.getElementById("toast");e.textContent=t,e.classList.add("show"),clearTimeout(I.t),I.t=setTimeout(()=>e.classList.remove("show"),2200)}async function u(t,e={}){const o=await fetch(et+t,{method:e.method||"GET",headers:{"content-type":"application/json",...k?{authorization:"Bearer "+k}:{}},body:e.body?JSON.stringify(e.body):void 0});if(e.raw)return o;const n=await o.json().catch(()=>({}));if(!o.ok)throw o.status===401&&k&&K(!1),new Error(n.error||"요청에 실패했어요.");return n}function K(t=!0){k="",v=null,localStorage.removeItem("token"),t&&(location.hash="#/")}async function z(){if(k)try{v=(await u("/me")).user}catch{v=null}}const P=(t,e="")=>`<div class="av ${e}" style="background:${l(t.color||"#3b5bdb")}">${l((t.name||"?")[0])}</div>`;function w(t,e){const o=[["#/","탐색","home"],["#/chats","내 대화","chats"],["#/mine","내 캐릭터","mine"]];nt.innerHTML=`
+  <header class="top">
+    <a class="logo" href="#/">모닥불</a>
+    <nav>${o.map(([n,s,c])=>`<a href="${n}" class="${e===c?"on":""}">${s}</a>`).join("")}</nav>
+    ${v?`<a class="btn sm" href="#/profile">${l(v.personaName||v.username)}</a>`:'<a class="btn primary sm" href="#/login">로그인</a>'}
+  </header>${t}`}const at=[[/^#\/?$/,F],[/^#\/login$/,it],[/^#\/c\/(\d+)$/,st],[/^#\/chats$/,W],[/^#\/chat\/(\d+)$/,ot],[/^#\/mine$/,ct],[/^#\/new$/,()=>R()],[/^#\/edit\/(\d+)$/,t=>R(t)],[/^#\/profile$/,lt]];let O=0;async function G(){const t=++O,e=location.hash||"#/";for(const[o,n]of at){const s=e.match(o);if(s){try{await n(s[1],t)}catch(c){t===O&&w(`<main><div class="empty">${l(c.message)}</div></main>`)}return}}location.hash="#/"}window.addEventListener("hashchange",G);const B=()=>{if(!v)return I("로그인이 필요해요."),location.hash="#/login",!0},$={q:"",tag:"",sort:"hot"};async function F(){w(`<main>
+    <div class="bar">
+      <input type="search" id="q" placeholder="캐릭터 이름, 설명, 태그 검색" value="${l($.q)}" />
+      <select id="sort" style="width:auto">
+        <option value="hot">인기순</option><option value="new">최신순</option><option value="likes">좋아요순</option>
+      </select>
+    </div>
+    <div class="chips" id="chips"></div>
+    <div class="grid" id="grid"></div></main>`,"home");const t=document.getElementById("sort");t.value=$.sort;const e=document.getElementById("chips");e.innerHTML=["전체",...U].map(n=>`<span class="chip ${(n==="전체"?"":n)===$.tag?"on":""}" data-t="${n==="전체"?"":n}">${n}</span>`).join(""),e.onclick=n=>{const s=n.target.closest(".chip");s&&($.tag=s.dataset.t,F())};let o;document.getElementById("q").oninput=n=>{$.q=n.target.value,clearTimeout(o),o=setTimeout(j,300)},t.onchange=()=>{$.sort=t.value,j()},await j()}async function j(){const t=document.getElementById("grid");if(!t)return;const e=new URLSearchParams({q:$.q,tag:$.tag,sort:$.sort}),o=await u("/characters?"+e);t.innerHTML=o.length?o.map(J).join(""):'<div class="empty" style="grid-column:1/-1">조건에 맞는 캐릭터가 없어요.</div>',t.onclick=n=>{const s=n.target.closest(".card");s&&(location.hash="#/c/"+s.dataset.id)}}const J=t=>`
+  <div class="card" data-id="${t.id}">
+    <div class="row">${P(t)}<div><div class="nm">${l(t.name)}</div><div class="sub">@${l(t.owner)}${t.isPublic?"":" · 비공개"}</div></div></div>
+    <div class="tl">${l(t.tagline||t.description.slice(0,80))}</div>
+    <div>${t.tags.map(e=>`<span class="tag">${l(e)}</span>`).join("")}</div>
+    <div class="meta"><span>대화 ${t.chats}</span><span>좋아요 ${t.likes}</span></div>
+  </div>`;async function st(t){const e=await u("/characters/"+t),o=v&&v.id===e.ownerId;w(`<main><div class="panel">
+    <div class="detail">${P(e,"lg")}
+      <div class="info">
+        <h2>${l(e.name)}</h2>
+        <div class="sub">@${l(e.owner)} · 대화 ${e.chats} · 좋아요 <span id="lk">${e.likes}</span></div>
+        <div style="margin-top:8px">${e.tags.map(n=>`<span class="tag">${l(n)}</span>`).join("")}</div>
+        <p class="pre">${l(e.tagline)}</p>
+        <div class="bar">
+          <button class="btn primary" id="start">대화 시작하기</button>
+          <button class="btn" id="like">${e.liked?"좋아요 취소":"좋아요"}</button>
+          ${o?`<a class="btn" href="#/edit/${e.id}">수정</a>`:""}
+        </div>
+      </div>
+    </div>
+    ${e.greeting?`<div class="sec"><h3>첫 인사</h3><div class="pre">${q(e.greeting)}</div></div>`:""}
+    <div class="sec"><h3>캐릭터 설정</h3><div class="pre">${l(e.description)}</div></div>
+  </div></main>`),document.getElementById("start").onclick=async()=>{if(B())return;const n=await u("/chats",{method:"POST",body:{characterId:e.id}});location.hash="#/chat/"+n.id},document.getElementById("like").onclick=async n=>{if(B())return;const s=await u(`/characters/${e.id}/like`,{method:"POST"});document.getElementById("lk").textContent=s.likes,n.target.textContent=s.liked?"좋아요 취소":"좋아요"}}function it(){w(`<main><div class="panel authbox"><h1 id="ttl">로그인</h1>
+    <form class="form" id="f">
+      <label>아이디<input name="username" autocomplete="username" required /></label>
+      <label>비밀번호<input name="password" type="password" autocomplete="current-password" required /></label>
+      <div id="ts"></div>
+      <div class="err" id="err"></div>
+      <button class="btn primary" id="go">로그인</button>
+      <button class="btn" type="button" id="sw">처음이신가요? 회원가입</button>
+    </form></div></main>`);let t="login",e="",o=null,n="";const s=document.getElementById("f"),c=async()=>{const m=document.getElementById("ts");if(m.innerHTML="",e="",o=null,t==="signup"){try{n=n||(await u("/config")).turnstileSiteKey||""}catch{return}n&&(await new Promise(a=>{if(window.turnstile)return a();const r=document.createElement("script");r.src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",r.onload=a,r.onerror=a,document.head.appendChild(r)}),t==="signup"&&window.turnstile&&(o=window.turnstile.render(m,{sitekey:n,callback:a=>{e=a},"expired-callback":()=>{e=""}})))}};document.getElementById("sw").onclick=()=>{t=t==="login"?"signup":"login",c(),document.getElementById("ttl").textContent=document.getElementById("go").textContent=t==="login"?"로그인":"회원가입",document.getElementById("sw").textContent=t==="login"?"처음이신가요? 회원가입":"이미 계정이 있어요"},s.onsubmit=async m=>{if(m.preventDefault(),t==="signup"&&n&&!e){document.getElementById("err").textContent='아래 "사람입니다" 확인을 먼저 해 주세요.';return}try{const a=await u("/"+t,{method:"POST",body:{username:s.username.value,password:s.password.value,turnstile:e}});k=a.token,localStorage.setItem("token",k),v=a.user,location.hash="#/"}catch(a){document.getElementById("err").textContent=a.message,o!==null&&window.turnstile&&(window.turnstile.reset(o),e="")}}}async function W(){if(B())return;const t=await u("/chats");w(`<main><h1>내 대화</h1><div class="list">${t.length?t.map(e=>`
+    <div class="item" data-id="${e.id}">${P(e)}<div class="t"><b>${l(e.name)}</b><span>${l((e.last||"").replace(/\n/g," "))}</span></div>
+    <button class="btn sm danger" data-del="${e.id}">삭제</button></div>`).join(""):'<div class="empty">아직 대화가 없어요. 탐색에서 마음에 드는 캐릭터를 찾아보세요.</div>'}</div></main>`,"chats"),document.querySelector(".list").onclick=async e=>{const o=e.target.closest("[data-del]");if(o)return confirm("이 대화를 삭제할까요?")?(await u("/chats/"+o.dataset.del,{method:"DELETE"}),W()):void 0;const n=e.target.closest(".item");n&&(location.hash="#/chat/"+n.dataset.id)}}async function ot(t,e){if(B())return;const o=await u("/chats/"+t),n=o.character;if(!n)throw new Error("이 캐릭터는 삭제되었어요.");let s=o.messages,c=o.npcs||[],m=!1;w(`<div class="chat">
+    <div class="head"><a class="btn sm" href="#/chats">뒤로</a>${P(n,"sm")}
+      <a class="nm" href="#/c/${n.id}">${l(n.name)}</a>
+      <button class="btn sm" id="npcb" type="button">인물 <span id="npcn"></span></button>
+      <button class="btn sm" id="memb" type="button">기억</button></div>
+    <div id="memp" class="mem" hidden><div class="sub">대화가 길어지면 AI가 앞부분을 요약해 기억해요. 틀린 내용은 고칠 수 있어요.</div>
+      <textarea id="memt" rows="6" placeholder="아직 요약된 내용이 없어요. 대화가 40개를 넘으면 자동으로 만들어져요."></textarea>
+      <div class="bar" style="margin:8px 0 0"><button class="btn primary sm" id="mems" type="button">저장</button></div></div>
+    <div id="npcp" class="mem" hidden>
+      <div class="sub">이야기에 필요한 인물을 한 줄로 적으면 AI가 만들어 장면에 투입해요. 이야기 중에 AI가 직접 새 인물을 등장시키기도 해요.</div>
+      <div id="npcl"></div>
+      <div class="bar" style="margin:8px 0 0"><input id="npcc" maxlength="200" placeholder="예) 주인공을 질투하는 라이벌 선배" />
+        <button class="btn primary sm" id="npca" type="button">등장시키기</button></div>
+      <div class="sub" id="npcs"></div></div>
+    <div class="msgs" id="msgs"></div>
+    <form class="composer" id="cf"><textarea id="inp" rows="1" placeholder="메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+      <button class="btn" id="contbtn" type="button" title="내 말 없이 등장인물들끼리 장면을 이어가요">이어서</button>
+      <button class="btn primary" id="sendbtn">보내기</button></form></div>`);const a=i=>document.getElementById(i);a("memt").value=o.summary||"",a("memb").onclick=async()=>{const i=a("memp");i.hidden=!i.hidden,i.hidden||(a("npcp").hidden=!0,a("memt").value=(await u("/chats/"+t)).summary||"")},a("mems").onclick=async()=>{await u("/chats/"+t+"/summary",{method:"PUT",body:{summary:a("memt").value}}),I("기억을 저장했어요.")};const r=a("msgs"),f=a("inp"),C=()=>{a("npcn").textContent=c.length?"("+c.length+")":"",a("npcl").innerHTML=c.length?c.map(i=>`<div class="npc"><i class="dot" style="background:${l(i.color)}"></i><div class="t"><b>${l(i.name)}</b><span>${l(i.persona)}</span></div>
+          <button class="btn sm danger" data-del="${i.id}" type="button">내보내기</button></div>`).join(""):'<div class="sub" style="padding:8px 0">아직 다른 인물이 없어요.</div>'};C(),a("npcb").onclick=()=>{const i=a("npcp");i.hidden=!i.hidden,i.hidden||(a("memp").hidden=!0)},a("npcl").onclick=async i=>{const d=i.target.closest("[data-del]");d&&(await u("/npcs/"+d.dataset.del,{method:"DELETE"}),c=c.filter(h=>h.id!==+d.dataset.del),C(),T())},a("npca").onclick=async()=>{const i=a("npcc").value.trim();if(i.length<2){a("npcs").textContent="어떤 인물인지 한 줄로 적어 주세요.";return}a("npca").disabled=!0,a("npcs").textContent="인물을 만드는 중이에요… (5~10초)";try{const d=await u(`/chats/${t}/npcs`,{method:"POST",body:{concept:i}});c.push(d),a("npcc").value="",a("npcs").textContent=d.name+"이(가) 장면에 합류했어요.",C(),T()}catch(d){a("npcs").textContent=d.message}a("npca").disabled=!1};const V=i=>i===n.name?n:c.find(d=>d.name===i)||{name:i,color:"#868e96"},Q=i=>i.replace(/^[ \t]*@@등장.*$/gm,"").trim(),X=i=>{const d=[];let h={name:n.name,text:""};for(const p of Q(i).split(`
+`)){const g=p.match(/^\s*\[([^\]\n]{1,20})\]\s*(.*)$/);g?(h.text.trim()&&d.push(h),h={name:g[1].trim(),text:g[2]}):h.text+=(h.text?`
+`:"")+p}return h.text.trim()&&d.push(h),d},D=(i,d)=>{const h=`<div class="tools"><button data-act="edit">수정</button>${i.role==="assistant"&&d?'<button data-act="regen">다시 생성</button>':""}</div>`;if(i.role==="user")return`<div class="m user" data-id="${i.id}"><div class="col"><div class="bub">${q(i.content)}</div>${h}</div></div>`;const p=X(i.content);if(!p.length)return`<div class="m assistant" data-id="${i.id}">${P(n,"sm")}<div class="col"><div class="bub"><span class="typing">입력 중…</span></div></div></div>`;const g=c.length>0||p.some(b=>b.name!==n.name);return p.map((b,E)=>{const x=V(b.name);return`<div class="m assistant" data-id="${i.id}">${P(x,"sm")}<div class="col">
+        ${g?`<div class="who" style="color:${l(x.color||"#6b7385")}">${l(b.name)}</div>`:""}
+        <div class="bub">${q(b.text)}</div>${E===p.length-1?h:""}</div></div>`}).join("")},T=()=>{r.innerHTML=s.map((i,d)=>`<div class="g">${D(i,d===s.length-1)}</div>`).join(""),r.scrollTop=r.scrollHeight};T();async function S(i,d){m=!0,a("sendbtn").disabled=a("contbtn").disabled=!0,d&&s.push({id:0,role:"user",content:d}),s.push({id:0,role:"assistant",content:""}),T();const h=r.lastElementChild;try{const p=await u(i,{method:"POST",body:d?{content:d}:{},raw:!0});if(!p.ok)throw new Error((await p.json().catch(()=>({}))).error||"응답을 받지 못했어요.");const g=p.body.getReader(),b=new TextDecoder;let E="",x="";const L=s[s.length-1];for(;;){const{done:Y,value:Z}=await g.read();if(Y)break;E+=b.decode(Z,{stream:!0});const M=E.split(`
+
+`);E=M.pop();for(const N of M){if(!N.startsWith("data:"))continue;const y=JSON.parse(N.slice(5));if(y.t&&(x+=y.t,L.content=x,h.innerHTML=D(L,!0),r.scrollTop=r.scrollHeight),y.error)throw new Error(y.error);y.done&&(L.id=y.id,x=y.content??x,y.npcs?.length&&(c.push(...y.npcs),C(),I("새 인물 등장: "+y.npcs.map(_=>_.name).join(", "))))}}L.content=x.trim()}catch(p){I(p.message),s.pop(),d&&!s[s.length-1].id&&s.pop();const g=await u("/chats/"+t);s=g.messages,c=g.npcs||[],C()}m=!1,a("sendbtn").disabled=a("contbtn").disabled=!1,e===O&&(T(),f.focus())}const H=()=>{const i=f.value.trim();!i||m||(f.value="",f.style.height="",S(`/chats/${t}/send`,i))};a("cf").onsubmit=i=>{i.preventDefault(),H()},a("contbtn").onclick=()=>{m||S(`/chats/${t}/continue`,null)},f.onkeydown=i=>{i.key==="Enter"&&!i.shiftKey&&!i.isComposing&&(i.preventDefault(),H())},f.oninput=()=>{f.style.height="auto",f.style.height=Math.min(f.scrollHeight,140)+"px"},r.onclick=async i=>{const d=i.target.closest("[data-act]");if(!d||m)return;const p=+d.closest(".m").dataset.id;if(d.dataset.act==="regen")return S(`/chats/${t}/regenerate`,null);const g=s.find(E=>E.id===p);if(!g)return;const b=prompt("메시지 수정",g.content);b==null||!b.trim()||(await u("/messages/"+p,{method:"PUT",body:{content:b}}),g.content=b.trim(),T())},f.focus()}async function ct(){if(B())return;const t=await u("/characters?mine=1");w(`<main><div class="bar"><h1 style="flex:1;margin:0">내 캐릭터</h1><a class="btn primary" href="#/new">캐릭터 만들기</a></div>
+    <div class="grid">${t.length?t.map(J).join(""):'<div class="empty" style="grid-column:1/-1">아직 만든 캐릭터가 없어요.</div>'}</div></main>`,"mine"),document.querySelector(".grid").onclick=e=>{const o=e.target.closest(".card");o&&(location.hash="#/c/"+o.dataset.id)}}async function R(t){if(B())return;const e=t?await u("/characters/"+t):{name:"",tagline:"",description:"",greeting:"",example:"",tags:[],color:A[0],isPublic:!0};w(`<main><h1>${t?"캐릭터 수정":"캐릭터 만들기"}</h1>
+    ${t?"":`<div class="panel" style="margin-bottom:14px"><div class="form" style="max-width:none">
+      <label>AI로 자동 만들기 <small>어떤 캐릭터를 원하는지 한 줄만 적으면 아래 칸을 채워 줘요. 채운 뒤 자유롭게 고칠 수 있어요.</small>
+        <input id="concept" maxlength="300" placeholder="예) 마법학교에서 나를 몰래 챙겨주는 차가운 선배" /></label>
+      <div class="bar" style="margin:0"><button type="button" class="btn primary" id="gen">자동으로 채우기</button><span class="sub" id="genst"></span></div>
+    </div></div>`}
+    <div class="panel"><form class="form" id="f">
+    <label>이름<input name="name" maxlength="30" required value="${l(e.name)}" /></label>
+    <label>한 줄 소개 <small>목록 카드에 보여요</small><input name="tagline" maxlength="80" value="${l(e.tagline)}" /></label>
+    <label>캐릭터 설정 <small>성격, 말투, 외모, 배경, 사용자와의 관계 등을 자세히 쓸수록 좋아요. {{user}}는 내 이름으로 바뀌어요.</small>
+      <textarea name="description" rows="8" maxlength="4000" required>${l(e.description)}</textarea></label>
+    <label>첫 인사 <small>대화를 시작할 때 캐릭터가 먼저 하는 말</small><textarea name="greeting" rows="4" maxlength="2000">${l(e.greeting)}</textarea></label>
+    <label>대화 예시 <small>말투를 보여주는 예시 (선택)</small><textarea name="example" rows="4" maxlength="3000">${l(e.example)}</textarea></label>
+    <label>태그 <small>쉼표로 구분, 최대 6개</small><input name="tags" value="${l(e.tags.join(", "))}" list="taglist" /></label>
+    <datalist id="taglist">${U.map(m=>`<option value="${m}">`).join("")}</datalist>
+    <div><div style="font-weight:600;font-size:14px;margin-bottom:5px">대표 색상</div>
+      <div class="colors" id="colors">${A.map(m=>`<i data-c="${m}" class="${m===e.color?"on":""}" style="background:${m}"></i>`).join("")}</div></div>
+    <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="isPublic" style="width:auto" ${e.isPublic?"checked":""} />다른 사람에게 공개</label>
+    <div class="err" id="err"></div>
+    <div class="bar"><button class="btn primary">${t?"저장":"만들기"}</button>
+      ${t?'<button type="button" class="btn danger" id="del">삭제</button>':""}</div>
+  </form></div></main>`,"mine");let o=e.color;document.getElementById("colors").onclick=m=>{const a=m.target.closest("i");a&&(o=a.dataset.c,document.querySelectorAll("#colors i").forEach(r=>r.classList.toggle("on",r===a)))};const n=document.getElementById("f"),s=document.getElementById("gen");s&&(s.onclick=async()=>{const m=document.getElementById("concept").value.trim(),a=document.getElementById("genst");if(m.length<2){a.textContent="만들고 싶은 캐릭터를 한 줄로 적어 주세요.";return}s.disabled=!0,a.textContent="캐릭터를 만드는 중이에요… (10~20초)";try{const r=await u("/characters/generate",{method:"POST",body:{concept:m}});n.name.value=r.name,n.tagline.value=r.tagline,n.description.value=r.description,n.greeting.value=r.greeting,n.example.value=r.example,n.tags.value=r.tags.join(", "),a.textContent="채웠어요. 내용을 확인하고 고쳐서 만들어 주세요."}catch(r){a.textContent=r.message}s.disabled=!1}),n.onsubmit=async m=>{m.preventDefault();const a={name:n.name.value,tagline:n.tagline.value,description:n.description.value,greeting:n.greeting.value,example:n.example.value,tags:n.tags.value,color:o,isPublic:n.isPublic.checked};try{const r=await u(t?"/characters/"+t:"/characters",{method:t?"PUT":"POST",body:a});location.hash="#/c/"+(t||r.id)}catch(r){document.getElementById("err").textContent=r.message}};const c=document.getElementById("del");c&&(c.onclick=async()=>{confirm("이 캐릭터를 삭제할까요? 되돌릴 수 없어요.")&&(await u("/characters/"+t,{method:"DELETE"}),location.hash="#/mine")})}async function lt(){if(B())return;w(`<main><h1>프로필</h1><div class="panel"><form class="form" id="f">
+    <div class="sub">계정: ${l(v.username)}</div>
+    <label>대화에서 쓸 내 이름 <small>캐릭터가 나를 이 이름으로 불러요</small><input name="pn" maxlength="20" value="${l(v.personaName)}" /></label>
+    <label>내 소개 <small>캐릭터가 알고 있으면 좋은 나의 설정 (선택)</small><textarea name="pd" rows="5" maxlength="1000">${l(v.personaDesc)}</textarea></label>
+    <div class="bar"><button class="btn primary">저장</button><button type="button" class="btn" id="lo">로그아웃</button></div>
+  </form></div></main>`);const t=document.getElementById("f");t.onsubmit=async e=>{e.preventDefault(),await u("/me",{method:"PUT",body:{personaName:t.pn.value,personaDesc:t.pd.value}}),await z(),I("저장했어요.")},document.getElementById("lo").onclick=()=>K()}z().then(G);
