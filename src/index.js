@@ -47,7 +47,10 @@ const charOut = (r, liked) => ({
 })
 const sub = (t, user, char) => t.replace(/\{\{user\}\}/gi, user).replace(/\{\{char\}\}/gi, char)
 
-function buildMessages(ch, user, history, summary) {
+const NPC_COLORS = ['#868e96', '#e8590c', '#0ca678', '#1c7ed6', '#7048e8', '#d6336c', '#f08c00', '#495057']
+const MAX_NPC_IN_PROMPT = 12
+
+function buildMessages(ch, user, history, summary, npcs = [], nudge = '') {
   const uname = user.persona_name || user.username
   const sys = [
     `당신은 롤플레이 캐릭터 "${ch.name}"입니다. 아래 설정에 충실하게 캐릭터로서 대화하세요.`,
@@ -55,6 +58,13 @@ function buildMessages(ch, user, history, summary) {
     user.persona_desc ? `[대화 상대 "${uname}" 정보]\n${user.persona_desc}` : `[대화 상대]\n이름은 "${uname}"입니다.`,
     ch.example ? `[대화 예시]\n${sub(ch.example, uname, ch.name)}` : '',
     summary ? `[지금까지의 이야기 요약 - 이미 일어난 일이니 기억하고 이어갈 것]\n${summary}` : '',
+    npcs.length
+      ? `[현재 장면에 함께 있는 다른 인물들]\n${npcs.slice(-MAX_NPC_IN_PROMPT).map((n) => `- ${n.name}: ${n.persona}`).join('\n')}\n\n` +
+        `이 장면에는 ${ch.name}과(와) 위 인물들, 그리고 ${uname}이(가) 함께 있다. 매 답변에서 상황에 맞는 인물 1~3명이 말하고 행동한다.\n` +
+        `- 모든 발화는 반드시 "[이름] 내용" 형식으로 쓰고 인물이 바뀔 때마다 줄을 바꾼다. 예) [${ch.name}] *웃으며* 안녕.\n` +
+        `- 인물들끼리 서로 대화하고 반응해도 좋다. 각자 자기 설정과 말투를 유지하고 서로의 말을 대신 쓰지 않는다.`
+      : '',
+    '[인물 등장] 장면에 아직 없는 사람이 말하거나 행동해야 하는 상황이면(가게 점원·주인, 지나가던 사람, 친구, 가족, 라이벌 등) 그 인물을 직접 등장시켜 그 답변 안에서 "[이름] 내용" 형식으로 말하게 한다. 그리고 답변 맨 끝에 별도의 한 줄로 "@@등장 이름 | 나이·성격·말투·역할 한 줄 설정"을 쓴다. 그러면 그 인물이 이후 장면에도 계속 참여한다. 이미 있는 인물에게는 쓰지 않는다.',
     '[규칙]',
     '- 항상 자연스러운 한국어로, 캐릭터의 말투를 유지한다.',
     '- 행동·표정·상황 묘사는 *별표* 사이에 쓰고, 대사는 그대로 쓴다.',
@@ -65,6 +75,7 @@ function buildMessages(ch, user, history, summary) {
   for (const m of history) msgs.push({ role: m.role, content: m.content })
   // gemma는 system 뒤 첫 메시지가 user여야 안정적: 인사말(assistant)로 시작하면 안내 user 메시지를 끼운다
   if (msgs[1] && msgs[1].role === 'assistant') msgs.splice(1, 0, { role: 'user', content: `(${uname}이(가) 대화를 시작합니다)` })
+  if (nudge) msgs.push({ role: 'user', content: nudge })
   return msgs
 }
 
@@ -241,18 +252,43 @@ async function route(request, env, url, ctx) {
     if (!chat) return fail('대화를 찾을 수 없어요.', 404)
     const c = await getChar(env, chat.char_id, user)
     const { results } = await env.DB.prepare('SELECT id, role, content FROM messages WHERE chat_id=? ORDER BY id').bind(chat.id).all()
-    return json({ id: chat.id, character: c ? charOut(c, c.liked) : null, messages: results, summary: chat.summary })
+    const npcs = await listNpcs(env, chat.id)
+    return json({ id: chat.id, character: c ? charOut(c, c.liked) : null, messages: results, summary: chat.summary, npcs })
+  }
+  // 인물 즉석 추가: concept(한 줄 콘셉트)만 주면 AI가 이름·설정을 만든다
+  mt = p.match(/^\/api\/chats\/(\d+)\/npcs$/)
+  if (mt && m === 'POST') {
+    const chat = await ownChat(env, +mt[1], user.id)
+    if (!chat) return fail('대화를 찾을 수 없어요.', 404)
+    const ch = await getChar(env, chat.char_id, user)
+    let name = clip(body.name, 20).replace(/[\[\]\n]/g, '')
+    let persona = clip(body.persona, 500)
+    if (!name || !persona) {
+      const concept = clip(body.concept, 200)
+      if (concept.length < 2) return fail('어떤 인물을 등장시킬지 적어 주세요.')
+      const g = await genNpc(env, concept, ch, chat.summary)
+      if (!g) return fail('인물을 만들지 못했어요. 다시 시도해 주세요.', 502)
+      ;({ name, persona } = g)
+    }
+    const npc = await addNpc(env, chat.id, ch, name, persona)
+    return npc ? json(npc) : fail('이미 같은 이름의 인물이 있어요.', 409)
+  }
+  mt = p.match(/^\/api\/npcs\/(\d+)$/)
+  if (mt && m === 'DELETE') {
+    const r = await env.DB.prepare('DELETE FROM npcs WHERE id=? AND chat_id IN (SELECT id FROM chats WHERE user_id=?)').bind(+mt[1], user.id).run()
+    return r.meta.changes ? json({ ok: true }) : fail('삭제할 수 없어요.', 403)
   }
   if (mt && m === 'DELETE') {
     const chat = await ownChat(env, +mt[1], user.id)
     if (!chat) return fail('대화를 찾을 수 없어요.', 404)
     await env.DB.batch([
       env.DB.prepare('DELETE FROM messages WHERE chat_id=?').bind(chat.id),
+      env.DB.prepare('DELETE FROM npcs WHERE chat_id=?').bind(chat.id),
       env.DB.prepare('DELETE FROM chats WHERE id=?').bind(chat.id),
     ])
     return json({ ok: true })
   }
-  mt = p.match(/^\/api\/chats\/(\d+)\/(send|regenerate)$/)
+  mt = p.match(/^\/api\/chats\/(\d+)\/(send|regenerate|continue)$/)
   if (mt && m === 'POST') {
     const chat = await ownChat(env, +mt[1], user.id)
     if (!chat) return fail('대화를 찾을 수 없어요.', 404)
@@ -262,12 +298,17 @@ async function route(request, env, url, ctx) {
       const text = clip(body.content, 2000)
       if (!text) return fail('메시지를 입력해 주세요.')
       await env.DB.prepare('INSERT INTO messages (chat_id,role,content,created_at) VALUES (?,?,?,?)').bind(chat.id, 'user', text, now).run()
-    } else {
+    } else if (mt[2] === 'regenerate') {
       // 마지막 AI 답변 삭제 후 다시 생성
       const last = await env.DB.prepare('SELECT id, role FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 1').bind(chat.id).first()
       if (last?.role === 'assistant') await env.DB.prepare('DELETE FROM messages WHERE id=?').bind(last.id).run()
     }
-    return streamReply(env, chat, ch, user, ctx)
+    // continue: 사용자 말 없이 등장인물들끼리 장면을 이어간다 (안내 문구는 저장하지 않음)
+    const lastRow = mt[2] === 'regenerate' ? await env.DB.prepare('SELECT role FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 1').bind(chat.id).first() : null
+    const nudge = mt[2] === 'continue' || lastRow?.role === 'assistant'
+      ? `(장면이 이어집니다. 등장인물들끼리 자연스럽게 대화하고 행동하며 이야기를 앞으로 진행해 주세요. ${user.persona_name || user.username}의 말과 행동은 쓰지 마세요.)`
+      : ''
+    return streamReply(env, chat, ch, user, ctx, nudge)
   }
   mt = p.match(/^\/api\/messages\/(\d+)$/)
   if (mt && m === 'PUT') {
@@ -337,11 +378,12 @@ async function listCharacters(env, url, user) {
 const ownChat = (env, id, uid) => env.DB.prepare('SELECT * FROM chats WHERE id=? AND user_id=?').bind(id, uid).first()
 
 // AI 답변을 스트리밍으로 보내고, 끝나면 DB에 저장
-async function streamReply(env, chat, ch, user, ctx) {
+async function streamReply(env, chat, ch, user, ctx, nudge = '') {
   const { results } = await env.DB.prepare(
     'SELECT role, content FROM (SELECT id, role, content FROM messages WHERE chat_id=? AND id>? ORDER BY id DESC LIMIT 40) ORDER BY id',
   ).bind(chat.id, chat.sum_upto).all()
-  const messages = buildMessages(ch, user, results, chat.summary)
+  const npcs = await listNpcs(env, chat.id)
+  const messages = buildMessages(ch, user, results, chat.summary, npcs, nudge)
 
   let ai
   try {
@@ -371,12 +413,20 @@ async function streamReply(env, chat, ch, user, ctx) {
       }
     },
     async flush(ctl) {
-      const text = full.trim()
+      // "@@등장 이름 | 설정" 줄은 새 인물로 등록하고 본문에서 제거한다
+      const joins = []
+      let text = full.replace(/^[ \t]*@@등장[ \t]*(.+?)[ \t]*[|｜][ \t]*(.+)$/gm, (_, n, pr) => { joins.push([n, pr]); return '' })
+        .replace(/^[ \t]*@@등장.*$/gm, '').trim()
+      const created = []
+      for (const [n, pr] of joins.slice(0, 3)) {
+        const npc = await addNpc(env, chat.id, ch, clip(n, 20).replace(/[\[\]\n]/g, ''), clip(pr, 500))
+        if (npc) created.push(npc)
+      }
       if (text) {
         const r = await env.DB.prepare('INSERT INTO messages (chat_id,role,content,created_at) VALUES (?,?,?,?)')
           .bind(chat.id, 'assistant', text, Date.now()).run()
         await env.DB.prepare('UPDATE chats SET updated_at=? WHERE id=?').bind(Date.now(), chat.id).run()
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ done: true, id: r.meta.last_row_id })}\n\n`))
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ done: true, id: r.meta.last_row_id, content: text, npcs: created })}\n\n`))
         ctx.waitUntil(maybeSummarize(env, chat.id, ch, user).catch((e) => console.error('요약 실패', e)))
       } else {
         ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: '빈 응답이 왔어요. 다시 시도해 주세요.' })}\n\n`))
@@ -409,4 +459,42 @@ async function maybeSummarize(env, chatId, ch, user) {
   const text = String(r.response ?? r.choices?.[0]?.message?.content ?? '').trim()
   if (text.length < 20) { console.error('요약 응답 형식 이상', JSON.stringify(r).slice(0, 600)); return }
   await env.DB.prepare('UPDATE chats SET summary=?, sum_upto=? WHERE id=?').bind(text.slice(0, 6000), old[old.length - 1].id, chatId).run()
+}
+
+// ---------- 다자 대화: 인물(NPC) ----------
+async function listNpcs(env, chatId) {
+  const { results } = await env.DB.prepare('SELECT id, name, persona, color FROM npcs WHERE chat_id=? ORDER BY id').bind(chatId).all()
+  return results
+}
+
+// 같은 이름이 이미 있거나 주인공 이름이면 null
+async function addNpc(env, chatId, ch, name, persona) {
+  if (!name || !persona || name === ch.name) return null
+  const { results } = await env.DB.prepare('SELECT name FROM npcs WHERE chat_id=?').bind(chatId).all()
+  if (results.some((n) => n.name === name)) return null
+  const color = NPC_COLORS[results.length % NPC_COLORS.length]
+  const r = await env.DB.prepare('INSERT INTO npcs (chat_id,name,persona,color,created_at) VALUES (?,?,?,?,?)')
+    .bind(chatId, name, persona, color, Date.now()).run()
+  return { id: r.meta.last_row_id, name, persona, color }
+}
+
+// 한 줄 콘셉트로 인물 하나를 즉석에서 만든다
+async function genNpc(env, concept, ch, summary) {
+  const r = await env.AI.run(env.MODEL || MODEL, {
+    messages: [
+      { role: 'system', content: '너는 롤플레이 장면에 새 인물을 투입하는 작가다. JSON 객체 하나만 출력한다. 설명이나 코드블록은 쓰지 않는다.' },
+      { role: 'user', content:
+        `지금 장면의 주인공 캐릭터: ${ch.name} (${ch.tagline || ch.description.slice(0, 80)})\n` +
+        (summary ? `지금까지의 이야기: ${summary.slice(0, 600)}\n` : '') +
+        `\n새로 등장시킬 인물 콘셉트: ${concept}\n\n키: name(이름, 12자 이내), persona(나이·외모·성격·말투·이 장면에서의 역할을 3~4문장, 300자 이내). 모두 한국어.` },
+    ],
+    max_tokens: 700, temperature: 0.9, chat_template_kwargs: { enable_thinking: false },
+  })
+  const raw = String(r.response ?? r.choices?.[0]?.message?.content ?? '')
+  try {
+    const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1))
+    const name = clip(j.name, 20).replace(/[\[\]\n]/g, '')
+    const persona = clip(Array.isArray(j.persona) ? j.persona.join(' ') : j.persona, 500)
+    return name && persona ? { name, persona } : null
+  } catch { return null }
 }

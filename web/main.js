@@ -210,54 +210,112 @@ async function chatRoom(id, rid) {
   const ch = data.character
   if (!ch) throw new Error('이 캐릭터는 삭제되었어요.')
   let msgs = data.messages
+  let npcs = data.npcs || []
   let busy = false
   shell(`<div class="chat">
     <div class="head"><a class="btn sm" href="#/chats">뒤로</a>${avatar(ch, 'sm')}
-      <a class="nm" href="#/c/${ch.id}">${esc(ch.name)}</a><button class="btn sm" id="memb" type="button">기억</button></div>
+      <a class="nm" href="#/c/${ch.id}">${esc(ch.name)}</a>
+      <button class="btn sm" id="npcb" type="button">인물 <span id="npcn"></span></button>
+      <button class="btn sm" id="memb" type="button">기억</button></div>
     <div id="memp" class="mem" hidden><div class="sub">대화가 길어지면 AI가 앞부분을 요약해 기억해요. 틀린 내용은 고칠 수 있어요.</div>
       <textarea id="memt" rows="6" placeholder="아직 요약된 내용이 없어요. 대화가 40개를 넘으면 자동으로 만들어져요."></textarea>
       <div class="bar" style="margin:8px 0 0"><button class="btn primary sm" id="mems" type="button">저장</button></div></div>
+    <div id="npcp" class="mem" hidden>
+      <div class="sub">이야기에 필요한 인물을 한 줄로 적으면 AI가 만들어 장면에 투입해요. 이야기 중에 AI가 직접 새 인물을 등장시키기도 해요.</div>
+      <div id="npcl"></div>
+      <div class="bar" style="margin:8px 0 0"><input id="npcc" maxlength="200" placeholder="예) 주인공을 질투하는 라이벌 선배" />
+        <button class="btn primary sm" id="npca" type="button">등장시키기</button></div>
+      <div class="sub" id="npcs"></div></div>
     <div class="msgs" id="msgs"></div>
     <form class="composer" id="cf"><textarea id="inp" rows="1" placeholder="메시지를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+      <button class="btn" id="contbtn" type="button" title="내 말 없이 등장인물들끼리 장면을 이어가요">이어서</button>
       <button class="btn primary" id="sendbtn">보내기</button></form></div>`)
-  document.getElementById('memt').value = data.summary || ''
-  document.getElementById('memb').onclick = async () => {
-    const p = document.getElementById('memp')
-    p.hidden = !p.hidden
-    if (!p.hidden) document.getElementById('memt').value = (await api('/chats/' + id)).summary || ''
+  const $ = (x) => document.getElementById(x)
+  $('memt').value = data.summary || ''
+  $('memb').onclick = async () => {
+    const p = $('memp'); p.hidden = !p.hidden
+    if (!p.hidden) { $('npcp').hidden = true; $('memt').value = (await api('/chats/' + id)).summary || '' }
   }
-  document.getElementById('mems').onclick = async () => {
-    await api('/chats/' + id + '/summary', { method: 'PUT', body: { summary: document.getElementById('memt').value } })
+  $('mems').onclick = async () => {
+    await api('/chats/' + id + '/summary', { method: 'PUT', body: { summary: $('memt').value } })
     toast('기억을 저장했어요.')
   }
-  const box = document.getElementById('msgs')
-  const inp = document.getElementById('inp')
+  const box = $('msgs')
+  const inp = $('inp')
 
-  const bubble = (m, isLast) => `
-    <div class="m ${m.role}" data-id="${m.id}">
-      ${m.role === 'assistant' ? avatar(ch, 'sm') : ''}
-      <div class="col"><div class="bub">${fmt(m.content)}</div>
-        <div class="tools"><button data-act="edit">수정</button>${m.role === 'assistant' && isLast ? '<button data-act="regen">다시 생성</button>' : ''}</div></div>
-    </div>`
+  // ----- 인물 패널 -----
+  const drawNpcs = () => {
+    $('npcn').textContent = npcs.length ? '(' + npcs.length + ')' : ''
+    $('npcl').innerHTML = npcs.length
+      ? npcs.map((n) => `<div class="npc"><i class="dot" style="background:${esc(n.color)}"></i><div class="t"><b>${esc(n.name)}</b><span>${esc(n.persona)}</span></div>
+          <button class="btn sm danger" data-del="${n.id}" type="button">내보내기</button></div>`).join('')
+      : '<div class="sub" style="padding:8px 0">아직 다른 인물이 없어요.</div>'
+  }
+  drawNpcs()
+  $('npcb').onclick = () => { const p = $('npcp'); p.hidden = !p.hidden; if (!p.hidden) $('memp').hidden = true }
+  $('npcl').onclick = async (e) => {
+    const b = e.target.closest('[data-del]'); if (!b) return
+    await api('/npcs/' + b.dataset.del, { method: 'DELETE' })
+    npcs = npcs.filter((n) => n.id !== +b.dataset.del); drawNpcs(); draw()
+  }
+  $('npca').onclick = async () => {
+    const concept = $('npcc').value.trim()
+    if (concept.length < 2) { $('npcs').textContent = '어떤 인물인지 한 줄로 적어 주세요.'; return }
+    $('npca').disabled = true; $('npcs').textContent = '인물을 만드는 중이에요… (5~10초)'
+    try {
+      const n = await api(`/chats/${id}/npcs`, { method: 'POST', body: { concept } })
+      npcs.push(n); $('npcc').value = ''; $('npcs').textContent = n.name + '이(가) 장면에 합류했어요.'
+      drawNpcs(); draw()
+    } catch (err) { $('npcs').textContent = err.message }
+    $('npca').disabled = false
+  }
+
+  // ----- 말풍선: "[이름] 내용" 형식을 인물별 말풍선으로 나눈다 -----
+  const who = (name) => (name === ch.name ? ch : npcs.find((n) => n.name === name) || { name, color: '#868e96' })
+  const clean = (t) => t.replace(/^[ \t]*@@등장.*$/gm, '').trim()
+  const segments = (text) => {
+    const out = []
+    let cur = { name: ch.name, text: '' }
+    for (const line of clean(text).split('\n')) {
+      const m = line.match(/^\s*\[([^\]\n]{1,20})\]\s*(.*)$/)
+      if (m) { if (cur.text.trim()) out.push(cur); cur = { name: m[1].trim(), text: m[2] } }
+      else cur.text += (cur.text ? '\n' : '') + line
+    }
+    if (cur.text.trim()) out.push(cur)
+    return out
+  }
+  const inner = (m, isLast) => {
+    const tools = `<div class="tools"><button data-act="edit">수정</button>${m.role === 'assistant' && isLast ? '<button data-act="regen">다시 생성</button>' : ''}</div>`
+    if (m.role === 'user') return `<div class="m user" data-id="${m.id}"><div class="col"><div class="bub">${fmt(m.content)}</div>${tools}</div></div>`
+    const segs = segments(m.content)
+    if (!segs.length) return `<div class="m assistant" data-id="${m.id}">${avatar(ch, 'sm')}<div class="col"><div class="bub"><span class="typing">입력 중…</span></div></div></div>`
+    const multi = npcs.length > 0 || segs.some((s) => s.name !== ch.name)
+    return segs.map((s, i) => {
+      const w = who(s.name)
+      return `<div class="m assistant" data-id="${m.id}">${avatar(w, 'sm')}<div class="col">
+        ${multi ? `<div class="who" style="color:${esc(w.color || '#6b7385')}">${esc(s.name)}</div>` : ''}
+        <div class="bub">${fmt(s.text)}</div>${i === segs.length - 1 ? tools : ''}</div></div>`
+    }).join('')
+  }
   const draw = () => {
-    box.innerHTML = msgs.map((m, i) => bubble(m, i === msgs.length - 1)).join('')
+    box.innerHTML = msgs.map((m, i) => `<div class="g">${inner(m, i === msgs.length - 1)}</div>`).join('')
     box.scrollTop = box.scrollHeight
   }
   draw()
 
   async function stream(path, userText) {
     busy = true
-    document.getElementById('sendbtn').disabled = true
+    $('sendbtn').disabled = $('contbtn').disabled = true
     if (userText) msgs.push({ id: 0, role: 'user', content: userText })
     msgs.push({ id: 0, role: 'assistant', content: '' })
     draw()
-    const live = box.lastElementChild.querySelector('.bub')
-    live.innerHTML = '<span class="typing">입력 중…</span>'
+    const live = box.lastElementChild
     try {
       const res = await api(path, { method: 'POST', body: userText ? { content: userText } : {}, raw: true })
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || '응답을 받지 못했어요.')
       const reader = res.body.getReader(); const dec = new TextDecoder()
       let buf = '', text = ''
+      const last = msgs[msgs.length - 1]
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
@@ -266,21 +324,24 @@ async function chatRoom(id, rid) {
         for (const p of parts) {
           if (!p.startsWith('data:')) continue
           const j = JSON.parse(p.slice(5))
-          if (j.t) { text += j.t; live.innerHTML = fmt(text); box.scrollTop = box.scrollHeight }
+          if (j.t) { text += j.t; last.content = text; live.innerHTML = inner(last, true); box.scrollTop = box.scrollHeight }
           if (j.error) throw new Error(j.error)
-          if (j.done) msgs[msgs.length - 1].id = j.id
+          if (j.done) {
+            last.id = j.id; text = j.content ?? text
+            if (j.npcs?.length) { npcs.push(...j.npcs); drawNpcs(); toast('새 인물 등장: ' + j.npcs.map((n) => n.name).join(', ')) }
+          }
         }
       }
-      msgs[msgs.length - 1].content = text.trim()
+      last.content = text.trim()
     } catch (e) {
       toast(e.message)
       msgs.pop()
       if (userText && !msgs[msgs.length - 1].id) msgs.pop()
       // 서버 상태와 맞추기 위해 다시 불러온다
-      msgs = (await api('/chats/' + id)).messages
+      const d = await api('/chats/' + id); msgs = d.messages; npcs = d.npcs || []; drawNpcs()
     }
     busy = false
-    document.getElementById('sendbtn').disabled = false
+    $('sendbtn').disabled = $('contbtn').disabled = false
     if (rid === renderId) { draw(); inp.focus() }
   }
 
@@ -290,7 +351,8 @@ async function chatRoom(id, rid) {
     inp.value = ''; inp.style.height = ''
     stream(`/chats/${id}/send`, t)
   }
-  document.getElementById('cf').onsubmit = (e) => { e.preventDefault(); send() }
+  $('cf').onsubmit = (e) => { e.preventDefault(); send() }
+  $('contbtn').onclick = () => { if (!busy) stream(`/chats/${id}/continue`, null) }
   inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send() } }
   inp.oninput = () => { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 140) + 'px' }
 
