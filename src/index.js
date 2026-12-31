@@ -113,9 +113,11 @@ async function route(request, env, url, ctx) {
   if (p === '/api/config' && m === 'GET') return json({ turnstileSiteKey: env.TURNSTILE_SITE_KEY || '' })
   if (p === '/api/signup' && m === 'POST') {
     // 봇 가입 방지: Turnstile 비밀키가 설정돼 있으면 토큰을 서버에서 검증한다
-    if (env.TURNSTILE_SECRET) {
+    if (env.TURNSTILE_SITE_KEY) {
+      // 사이트 키가 켜져 있는데 비밀 키가 없거나 비어 있으면 열어 두지 않고 막는다
+      if (!String(env.TURNSTILE_SECRET || '').trim()) return fail('가입 확인 설정이 아직 끝나지 않았어요. 관리자에게 알려 주세요.', 503)
       const form = new FormData()
-      form.set('secret', env.TURNSTILE_SECRET)
+      form.set('secret', String(env.TURNSTILE_SECRET).trim())
       form.set('response', String(body.turnstile || ''))
       const ip = request.headers.get('cf-connecting-ip')
       if (ip) form.set('remoteip', ip)
