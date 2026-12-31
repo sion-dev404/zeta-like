@@ -1,6 +1,7 @@
 // 제타 스타일 캐릭터 채팅 서버 (Cloudflare Workers + D1 + Workers AI)
 
 const MODEL = '@cf/google/gemma-4-26b-a4b-it'
+const TAGS_HINT = '로맨스, 판타지, 학원, 일상, 액션, 이세계, 현대, 힐링, 미스터리, 친구'
 const ALLOWED_ORIGINS = ['https://sion-dev404.github.io', 'http://localhost:5173']
 const enc = new TextEncoder()
 const json = (data, status = 200) =>
@@ -140,6 +141,34 @@ async function route(request, env, url, ctx) {
     return json({ ok: true })
   }
 
+  if (p === '/api/characters/generate' && m === 'POST') {
+    const concept = clip(body.concept, 300)
+    if (concept.length < 2) return fail('만들고 싶은 캐릭터를 한 줄로 적어 주세요.')
+    const r = await env.AI.run(env.MODEL || MODEL, {
+      messages: [
+        { role: 'system', content: '너는 롤플레이 채팅용 캐릭터 설정을 만드는 작가다. 반드시 JSON 객체 하나만 출력한다. 설명, 코드블록 표시는 쓰지 않는다.' },
+        { role: 'user', content:
+          `콘셉트: ${concept}\n\n이 콘셉트로 캐릭터를 만들어 아래 키를 가진 JSON으로만 답해. 모두 한국어.\n` +
+          '- name: 캐릭터 이름 (30자 이내)\n' +
+          '- tagline: 목록에 보일 한 줄 소개 (60자 이내)\n' +
+          '- description: 캐릭터 설정. 나이·외모, 성격, 말투(어미와 말버릇), 배경, 사용자({{user}})와의 관계와 현재 상황을 구체적으로 800~1500자. 사용자는 {{user}}로 지칭\n' +
+          '- greeting: 대화를 여는 첫 인사. 행동 묘사는 *별표*, 대사는 그대로. 3~5문장, {{user}} 포함\n' +
+          '- example: 말투를 보여주는 짧은 대화 예시 2~3턴 ({{user}}: ... / 캐릭터이름: ...)\n' +
+          `- tags: 태그 3~5개 배열 (가능하면 ${TAGS_HINT} 중에서)\n` },
+      ],
+      max_tokens: 3000, temperature: 0.9, chat_template_kwargs: { enable_thinking: false },
+    })
+    const raw = String(r.response ?? r.choices?.[0]?.message?.content ?? '')
+    const a = raw.indexOf('{'), z = raw.lastIndexOf('}')
+    let j
+    try { j = JSON.parse(raw.slice(a, z + 1)) } catch { return fail('AI가 캐릭터를 만들지 못했어요. 다시 시도해 주세요.', 502) }
+    if (!j.name || !j.description) return fail('AI가 캐릭터를 만들지 못했어요. 다시 시도해 주세요.', 502)
+    const str = (v) => (Array.isArray(v) ? v.join('\n') : String(v ?? ''))
+    return json({
+      name: clip(str(j.name), 30), tagline: clip(str(j.tagline), 80), description: clip(str(j.description), 4000),
+      greeting: clip(str(j.greeting), 2000), example: clip(str(j.example), 3000), tags: Array.isArray(j.tags) ? j.tags.slice(0, 6) : [],
+    })
+  }
   if (p === '/api/characters' && m === 'POST') {
     const f = charFields(body)
     if (!f) return fail('이름과 캐릭터 설정은 꼭 필요해요.')

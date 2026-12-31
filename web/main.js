@@ -319,7 +319,13 @@ async function mine() {
 async function charForm(id) {
   if (needLogin()) return
   const c = id ? await api('/characters/' + id) : { name: '', tagline: '', description: '', greeting: '', example: '', tags: [], color: COLORS[0], isPublic: true }
-  shell(`<main><h1>${id ? '캐릭터 수정' : '캐릭터 만들기'}</h1><div class="panel"><form class="form" id="f">
+  shell(`<main><h1>${id ? '캐릭터 수정' : '캐릭터 만들기'}</h1>
+    ${id ? '' : `<div class="panel" style="margin-bottom:14px"><div class="form" style="max-width:none">
+      <label>AI로 자동 만들기 <small>어떤 캐릭터를 원하는지 한 줄만 적으면 아래 칸을 채워 줘요. 채운 뒤 자유롭게 고칠 수 있어요.</small>
+        <input id="concept" maxlength="300" placeholder="예) 마법학교에서 나를 몰래 챙겨주는 차가운 선배" /></label>
+      <div class="bar" style="margin:0"><button type="button" class="btn primary" id="gen">자동으로 채우기</button><span class="sub" id="genst"></span></div>
+    </div></div>`}
+    <div class="panel"><form class="form" id="f">
     <label>이름<input name="name" maxlength="30" required value="${esc(c.name)}" /></label>
     <label>한 줄 소개 <small>목록 카드에 보여요</small><input name="tagline" maxlength="80" value="${esc(c.tagline)}" /></label>
     <label>캐릭터 설정 <small>성격, 말투, 외모, 배경, 사용자와의 관계 등을 자세히 쓸수록 좋아요. {{user}}는 내 이름으로 바뀌어요.</small>
@@ -342,6 +348,20 @@ async function charForm(id) {
     document.querySelectorAll('#colors i').forEach((x) => x.classList.toggle('on', x === i))
   }
   const f = document.getElementById('f')
+  const gen = document.getElementById('gen')
+  if (gen) gen.onclick = async () => {
+    const concept = document.getElementById('concept').value.trim()
+    const st = document.getElementById('genst')
+    if (concept.length < 2) { st.textContent = '만들고 싶은 캐릭터를 한 줄로 적어 주세요.'; return }
+    gen.disabled = true; st.textContent = '캐릭터를 만드는 중이에요… (10~20초)'
+    try {
+      const r = await api('/characters/generate', { method: 'POST', body: { concept } })
+      f.name.value = r.name; f.tagline.value = r.tagline; f.description.value = r.description
+      f.greeting.value = r.greeting; f.example.value = r.example; f.tags.value = r.tags.join(', ')
+      st.textContent = '채웠어요. 내용을 확인하고 고쳐서 만들어 주세요.'
+    } catch (err) { st.textContent = err.message }
+    gen.disabled = false
+  }
   f.onsubmit = async (e) => {
     e.preventDefault()
     const body = {
