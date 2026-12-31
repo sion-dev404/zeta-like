@@ -110,7 +110,19 @@ async function route(request, env, url, ctx) {
   const now = Date.now()
 
   // 인증 없이 가능
+  if (p === '/api/config' && m === 'GET') return json({ turnstileSiteKey: env.TURNSTILE_SITE_KEY || '' })
   if (p === '/api/signup' && m === 'POST') {
+    // 봇 가입 방지: Turnstile 비밀키가 설정돼 있으면 토큰을 서버에서 검증한다
+    if (env.TURNSTILE_SECRET) {
+      const form = new FormData()
+      form.set('secret', env.TURNSTILE_SECRET)
+      form.set('response', String(body.turnstile || ''))
+      const ip = request.headers.get('cf-connecting-ip')
+      if (ip) form.set('remoteip', ip)
+      const v = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form })
+        .then((r) => r.json()).catch(() => ({}))
+      if (!v.success) return fail('사람인지 확인하지 못했어요. 다시 시도해 주세요.', 403)
+    }
     const username = clip(body.username, 20)
     const pw = String(body.password || '')
     if (!/^[A-Za-z0-9가-힣_]{2,20}$/.test(username)) return fail('아이디는 2~20자의 한글·영문·숫자·_ 만 쓸 수 있어요.')

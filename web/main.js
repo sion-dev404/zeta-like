@@ -165,24 +165,48 @@ function login() {
     <form class="form" id="f">
       <label>아이디<input name="username" autocomplete="username" required /></label>
       <label>비밀번호<input name="password" type="password" autocomplete="current-password" required /></label>
+      <div id="ts"></div>
       <div class="err" id="err"></div>
       <button class="btn primary" id="go">로그인</button>
       <button class="btn" type="button" id="sw">처음이신가요? 회원가입</button>
     </form></div></main>`)
   let mode = 'login'
+  let tsToken = '', tsId = null, siteKey = ''
   const f = document.getElementById('f')
+  // 가입 화면에서만 Turnstile(봇 확인) 위젯을 띄운다. 키가 설정되지 않았으면 건너뛴다.
+  const showTs = async () => {
+    const box = document.getElementById('ts')
+    box.innerHTML = ''; tsToken = ''; tsId = null
+    if (mode !== 'signup') return
+    try { siteKey = siteKey || (await api('/config')).turnstileSiteKey || '' } catch { return }
+    if (!siteKey) return
+    await new Promise((ok) => {
+      if (window.turnstile) return ok()
+      const s = document.createElement('script')
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+      s.onload = ok; s.onerror = ok; document.head.appendChild(s)
+    })
+    if (mode === 'signup' && window.turnstile) {
+      tsId = window.turnstile.render(box, { sitekey: siteKey, callback: (t) => { tsToken = t }, 'expired-callback': () => { tsToken = '' } })
+    }
+  }
   document.getElementById('sw').onclick = () => {
     mode = mode === 'login' ? 'signup' : 'login'
+    showTs()
     document.getElementById('ttl').textContent = document.getElementById('go').textContent = mode === 'login' ? '로그인' : '회원가입'
     document.getElementById('sw').textContent = mode === 'login' ? '처음이신가요? 회원가입' : '이미 계정이 있어요'
   }
   f.onsubmit = async (e) => {
     e.preventDefault()
+    if (mode === 'signup' && siteKey && !tsToken) { document.getElementById('err').textContent = '아래 "사람입니다" 확인을 먼저 해 주세요.'; return }
     try {
-      const r = await api('/' + mode, { method: 'POST', body: { username: f.username.value, password: f.password.value } })
+      const r = await api('/' + mode, { method: 'POST', body: { username: f.username.value, password: f.password.value, turnstile: tsToken } })
       token = r.token; localStorage.setItem('token', token); me = r.user
       location.hash = '#/'
-    } catch (err) { document.getElementById('err').textContent = err.message }
+    } catch (err) {
+      document.getElementById('err').textContent = err.message
+      if (tsId !== null && window.turnstile) { window.turnstile.reset(tsId); tsToken = '' }
+    }
   }
 }
 
